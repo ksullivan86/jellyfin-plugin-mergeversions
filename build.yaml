@@ -1,15 +1,17 @@
----
-name: "jellyfin-plugin-mergeVersions"
-guid: "bc4aad2e-d3d0-4725-a5e2-fd07949e5b42"
-version: "5" # Please increment with each pull request
-jellyfin_version: "10.7.0" # The earliest binary-compatible version
-owner: "jellyfin"
-nicename: "Merge Versions"
-description: "Jellyfin Merge Versions plugin is a plugin that automatically groups every repeated movie;"
-overview: "Jellyfin Merge Versions plugin is a plugin that automatically groups every repeated movie;"
+# ksullivan86 fork, jellyfin-10.11 line. The build workflow writes meta.json
+# from this file, and refuses a version that differs from the csproj's
+# AssemblyVersion. guid is the plugin's real Id (Plugin.cs); upstream's old
+# value here was TMDb Box Sets' id.
+name: "Merge Versions"
+guid: "f21bbed8-3a97-4d8b-88b2-48aaa65427cb"
+version: "10.11.0.2"
+targetAbi: "10.11.0.0"
+framework: "net9.0"
+owner: "danieladov"
+overview: "Groups repeated movies and episodes into one item with several versions."
 category: "General"
 artifacts:
   - "Jellyfin.Plugin.MergeVersions.dll"
-build_type: "dotnet"
-dotnet_configuration: "Release"
-dotnet_framework: "net5.0"
+changelog: |
+  10.11.0.2: (ksullivan86 fork, jellyfin-10.11 line) The merge and split API is for administrators only (it was open to every signed-in user). Movie merges and splits run one at a time and finish before the task reports done (upstream ran them all at once, unawaited). Stopping a task stops it. Episodes match by season and episode number first (backport of upstream #114), keyed by the show's own provider id so two shows with one name are never merged.
+  10.11.0.1: Jellyfin 10.11 (upstream danieladov tag 10.11.0.1, commit 8b66884).

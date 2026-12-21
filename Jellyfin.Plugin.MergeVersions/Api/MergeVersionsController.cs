@@ -1,6 +1,7 @@
 using System.Net.Mime;
 using System.Threading;
 using System.Threading.Tasks;
+using MediaBrowser.Common.Api;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Model.IO;
 using Microsoft.AspNetCore.Authorization;
@@ -13,8 +14,11 @@ namespace Jellyfin.Plugin.MergeVersions.Api
     /// <summary>
     /// The Merge Versions api controller.
     /// </summary>
+    // ksullivan86 fork: administrators only. Upstream's [Authorize] let any
+    // signed-in user, a family member included, merge or split the whole
+    // library from this API.
     [ApiController]
-    [Authorize]
+    [Authorize(Policy = Policies.RequiresElevation)]
     [Route("MergeVersions")]
     [Produces(MediaTypeNames.Application.Json)]
     public class MergeVersionsController : ControllerBase
@@ -43,10 +47,10 @@ namespace Jellyfin.Plugin.MergeVersions.Api
         /// <returns>A <see cref="NoContentResult"/> indicating success.</returns>
         [HttpPost("MergeMovies")]
         [ProducesResponseType(StatusCodes.Status204NoContent)]
-        public ActionResult MergeMoviesRequest()
+        public async Task<ActionResult> MergeMoviesRequestAsync()
         {
             _logger.LogInformation("Starting a manual refresh, looking up for repeated versions");
-            _mergeVersionsManager.MergeMovies(null);
+            await _mergeVersionsManager.MergeMoviesAsync(null, HttpContext.RequestAborted);
             _logger.LogInformation("Completed refresh");
             return NoContent();
         }
@@ -58,10 +62,10 @@ namespace Jellyfin.Plugin.MergeVersions.Api
         /// <returns>A <see cref="NoContentResult"/> indicating success.</returns>
         [HttpPost("SplitMovies")]
         [ProducesResponseType(StatusCodes.Status204NoContent)]
-        public ActionResult SplitMoviesRequest()
+        public async Task<ActionResult> SplitMoviesRequestAsync()
         {
-            _logger.LogInformation("Spliting all movies");
-            _mergeVersionsManager.SplitMovies(null);
+            _logger.LogInformation("Splitting all movies");
+            await _mergeVersionsManager.SplitMoviesAsync(null, HttpContext.RequestAborted);
             _logger.LogInformation("Completed");
             return NoContent();
         }
@@ -76,7 +80,7 @@ namespace Jellyfin.Plugin.MergeVersions.Api
         public async Task<ActionResult> MergeEpisodesRequestAsync()
         {
             _logger.LogInformation("Starting a manual refresh, looking up for repeated versions");
-            await _mergeVersionsManager.MergeEpisodesAsync(null);
+            await _mergeVersionsManager.MergeEpisodesAsync(null, HttpContext.RequestAborted);
             _logger.LogInformation("Completed refresh");
             return NoContent();
         }
@@ -90,8 +94,8 @@ namespace Jellyfin.Plugin.MergeVersions.Api
         [ProducesResponseType(StatusCodes.Status204NoContent)]
         public async Task<ActionResult> SplitEpisodesRequestAsync()
         {
-            _logger.LogInformation("Spliting all movies");
-            await _mergeVersionsManager.SplitEpisodesAsync(null);
+            _logger.LogInformation("Splitting all episodes");
+            await _mergeVersionsManager.SplitEpisodesAsync(null, HttpContext.RequestAborted);
             _logger.LogInformation("Completed");
             return NoContent();
         }
