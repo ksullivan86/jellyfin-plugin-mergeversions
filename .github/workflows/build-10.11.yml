@@ -1,0 +1,98 @@
+# ksullivan86 fork, jellyfin-10.11 line: the only workflow on this branch.
+#
+# Upstream has no workflow and publishes no CI-built release, so this builds
+# the plugin from this branch's source. On a push to jellyfin-10.11 whose
+# version (build.yaml) has no release yet, it publishes the zip and its
+# SHA-256 as release v<version>-sullynet, tagging that commit. A new version
+# is therefore a version bump in build.yaml and the csproj, merged by PR.
+# sullynet's plex-podman-lxc downloads that zip and refuses it unless the
+# SHA-256 pinned in podman-machines matches.
+#
+# Actions are pinned by commit. GitHub-hosted runners only: this is a public
+# repository, so a self-hosted runner would run strangers' pull requests.
+name: build (Jellyfin 10.11)
+
+on:
+  push:
+    branches: [jellyfin-10.11]
+  pull_request:
+    branches: [jellyfin-10.11]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: "9.0.x"
+
+      - name: Build and package
+        run: |
+          set -eu
+          dotnet publish Jellyfin.Plugin.MergeVersions/Jellyfin.Plugin.MergeVersions.csproj -c Release -o out
+          mkdir -p pkg
+          cp out/Jellyfin.Plugin.MergeVersions.dll pkg/
+          # Jellyfin reads meta.json for the plugin's name, id, version and ABI.
+          python3 - <<'PY'
+          import json, re
+          b = open("build.yaml").read()
+          def get(k):
+              return re.search(rf'^{k}: "([^"]*)"', b, re.M).group(1)
+          csproj = open("Jellyfin.Plugin.MergeVersions/Jellyfin.Plugin.MergeVersions.csproj", encoding="utf-8-sig").read()
+          asm = re.search(r"<AssemblyVersion>([^<]+)</AssemblyVersion>", csproj).group(1)
+          if asm != get("version"):
+              raise SystemExit(f"build.yaml version {get('version')} != csproj AssemblyVersion {asm}")
+          plugin = open("Jellyfin.Plugin.MergeVersions/Plugin.cs", encoding="utf-8-sig").read()
+          if f'new Guid("{get("guid")}")' not in plugin:
+              raise SystemExit("build.yaml guid is not the Id in Plugin.cs")
+          meta = {
+              "category": get("category"), "guid": get("guid"), "name": get("name"),
+              "overview": get("overview"), "owner": "ksullivan86",
+              "targetAbi": get("targetAbi"), "version": get("version"),
+              "changelog": "", "description": "", "imageUrl": "", "timestamp": "",
+          }
+          json.dump(meta, open("pkg/meta.json", "w"), indent=2)
+          PY
+          VER=$(python3 -c 'import json;print(json.load(open("pkg/meta.json"))["version"])')
+          # Fixed timestamps and order, so the zip's bytes depend only on its contents.
+          touch -d '2000-01-01 00:00:00Z' pkg/*
+          (cd pkg && TZ=UTC zip -X -q "../merge-versions_${VER}.zip" meta.json Jellyfin.Plugin.MergeVersions.dll)
+          sha256sum "merge-versions_${VER}.zip" | tee "merge-versions_${VER}.zip.sha256"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: merge-versions
+          path: merge-versions_*.zip*
+
+  release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/jellyfin-10.11'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
+        with:
+          name: merge-versions
+      - name: Publish the release, once per version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          ZIP=$(ls merge-versions_*.zip)
+          VER=${ZIP#merge-versions_}; VER=${VER%.zip}
+          TAG="v${VER}-sullynet"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "release $TAG already exists: nothing published (bump version in build.yaml for a new one)"
+            exit 0
+          fi
+          gh release create "$TAG" "$ZIP" "$ZIP.sha256" \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$TAG" \
+            --notes "Built from $GITHUB_SHA by this workflow. SHA-256 $(cut -d' ' -f1 "$ZIP.sha256")"

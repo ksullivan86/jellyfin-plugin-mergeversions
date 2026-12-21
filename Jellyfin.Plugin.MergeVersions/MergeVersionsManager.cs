@@ -38,7 +38,13 @@ namespace Jellyfin.Plugin.MergeVersions
             _timer = new Timer(_ => OnTimerElapsed(), null, Timeout.Infinite, Timeout.Infinite);
         }
 
-        public void MergeMovies(IProgress<double> progress)
+        // ksullivan86 fork (jellyfin-10.11): every loop below runs one item at a
+        // time. Upstream's movie loops used Parallel.ForEach with an async lambda,
+        // which returns at the first await: the scheduled task reported "done"
+        // while merges still ran, and many writes to the library database ran at
+        // once with a shared, unguarded counter. Cancellation is honoured between
+        // items, so stopping the task in the dashboard stops it.
+        public async Task MergeMoviesAsync(IProgress<double> progress, CancellationToken cancellationToken = default)
         {
             _logger.LogInformation("Scanning for repeated movies");
 
@@ -49,87 +55,121 @@ namespace Jellyfin.Plugin.MergeVersions
                                     !movie.LinkedAlternateVersions.Any()))
                 .ToList();
 
-            var current = 0;
-            Parallel.ForEach(
-                duplicateMovies,
-                async m =>
-                {
-                    current++;
-                    var percent = current / (double)duplicateMovies.Count * 100;
-                    progress?.Report((int)percent);
-                    _logger.LogInformation(
-                        $"Merging {m.ElementAt(0).Name} ({m.ElementAt(0).ProductionYear})"
-                    );
-                    await MergeVersions(m.Select(e => e.Id).ToList());
-                }
-            );
-            progress?.Report(100);
-        }
-
-        public void SplitMovies(IProgress<double> progress)
-        {
-            var movies = GetMoviesFromLibrary();
-            var current = 0;
-            Parallel.ForEach(
-                movies,
-                async m =>
-                {
-                    current++;
-                    var percent = current / (double)movies.Count * 100;
-                    progress?.Report((int)percent);
-
-                    _logger.LogInformation($"Spliting {m.Name} ({m.ProductionYear})");
-                    await DeleteAlternateSources(m.Id);
-                }
-            );
-            progress?.Report(100);
-        }
-
-        public async Task MergeEpisodesAsync(IProgress<double> progress)
-        {
-            _logger.LogInformation("Scanning for repeated episodes");
-
-            var duplicateEpisodes = GetEpisodesFromLibrary()
-                .GroupBy(x => new
-                {
-                    x.SeriesName,
-                    x.SeasonName,
-                    x.Name,
-                    x.IndexNumber,
-                    x.ProductionYear
-                })
-                .Where(x => x.Count() > 1)
-                .ToList();
+            _logger.LogInformation("Found {Count} groups of repeated movies", duplicateMovies.Count);
 
             var current = 0;
-            foreach (var e in duplicateEpisodes)
+            foreach (var m in duplicateMovies)
             {
-                current++;
-                var percent = current / (double)duplicateEpisodes.Count * 100;
-                progress?.Report((int)percent);
-                _logger.LogInformation(
-                    $"Merging {e.ElementAt(0).Name} ({e.ElementAt(0).ProductionYear})"
-                );
-                await MergeVersions(e.Select(e => e.Id).ToList());
+                cancellationToken.ThrowIfCancellationRequested();
+                var first = m.First();
+                _logger.LogInformation("Merging {Name} ({Year})", first.Name, first.ProductionYear);
+                await MergeVersions(m.Select(e => e.Id).ToList()).ConfigureAwait(false);
+                progress?.Report(++current / (double)duplicateMovies.Count * 100);
             }
             progress?.Report(100);
         }
 
-        public async Task SplitEpisodesAsync(IProgress<double> progress)
+        public async Task SplitMoviesAsync(IProgress<double> progress, CancellationToken cancellationToken = default)
+        {
+            var movies = GetMoviesFromLibrary();
+            var current = 0;
+            foreach (var m in movies)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                _logger.LogInformation("Splitting {Name} ({Year})", m.Name, m.ProductionYear);
+                await DeleteAlternateSources(m.Id).ConfigureAwait(false);
+                progress?.Report(++current / (double)movies.Count * 100);
+            }
+            progress?.Report(100);
+        }
+
+        public async Task MergeEpisodesAsync(IProgress<double> progress, CancellationToken cancellationToken = default)
+        {
+            _logger.LogInformation("Scanning for repeated episodes");
+
+            var episodes = GetEpisodesFromLibrary();
+            var duplicateEpisodes = episodes
+                .GroupBy(GetEpisodeMergeKey, StringComparer.OrdinalIgnoreCase)
+                .Where(group => group.Count() > 1 &&
+                                group.Any(episode => episode.PrimaryVersionId == null &&
+                                                     !episode.LinkedAlternateVersions.Any()))
+                .ToList();
+
+            _logger.LogInformation(
+                "Found {EpisodeCount} episodes and {GroupCount} groups of repeated episodes",
+                episodes.Count,
+                duplicateEpisodes.Count);
+
+            var current = 0;
+            foreach (var e in duplicateEpisodes)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var first = e.First();
+                _logger.LogInformation("Merging {Series} S{Season}E{Episode}", first.SeriesName, first.ParentIndexNumber, first.IndexNumber);
+                await MergeVersions(e.Select(x => x.Id).ToList()).ConfigureAwait(false);
+                progress?.Report(++current / (double)duplicateEpisodes.Count * 100);
+            }
+            progress?.Report(100);
+        }
+
+        public async Task SplitEpisodesAsync(IProgress<double> progress, CancellationToken cancellationToken = default)
         {
             var episodes = GetEpisodesFromLibrary();
             var current = 0;
 
             foreach (var e in episodes)
             {
-                current++;
-                var percent = current / (double)episodes.Count * 100;
-                progress?.Report((int)percent);
-
-                _logger.LogInformation($"Spliting {e.IndexNumber} ({e.SeriesName})");
-                await DeleteAlternateSources(e.Id);
+                cancellationToken.ThrowIfCancellationRequested();
+                _logger.LogInformation("Splitting {Episode} ({Series})", e.IndexNumber, e.SeriesName);
+                await DeleteAlternateSources(e.Id).ConfigureAwait(false);
+                progress?.Report(++current / (double)episodes.Count * 100);
             }
             progress?.Report(100);
+        }
+
+        // Which episodes are copies of one another. Backported from upstream
+        // #114 (master, Jellyfin 12 line): season and episode numbers first, so
+        // copies whose files carry different episode titles still merge; then a
+        // provider id; then upstream's old title key. Changed here: upstream keys
+        // the show by its NAME, which would merge two different shows that share
+        // a name (a remake and its original). This fork keys the show by its own
+        // provider id, falling back to its name and first-aired year.
+        internal static string GetEpisodeMergeKey(Episode episode)
+        {
+            var series = GetSeriesKey(episode);
+
+            if (episode.ParentIndexNumber.HasValue && episode.IndexNumber.HasValue)
+            {
+                return $"number:{series}:{episode.ParentIndexNumber}:{episode.IndexNumber}:{episode.IndexNumberEnd}";
+            }
+
+            foreach (var provider in new[] { "Tvdb", "Tmdb", "Imdb" })
+            {
+                if (episode.ProviderIds.TryGetValue(provider, out var providerId)
+                    && !string.IsNullOrWhiteSpace(providerId))
+                {
+                    return $"provider:{series}:{provider}:{providerId}";
+                }
+            }
+
+            return $"title:{series}:{episode.SeasonName}:{episode.Name}:{episode.ProductionYear}";
+        }
+
+        internal static string GetSeriesKey(Episode episode)
+        {
+            var ids = episode.Series?.ProviderIds;
+            if (ids != null)
+            {
+                foreach (var provider in new[] { "Tvdb", "Tmdb", "Imdb" })
+                {
+                    if (ids.TryGetValue(provider, out var id) && !string.IsNullOrWhiteSpace(id))
+                    {
+                        return $"{provider}={id}";
+                    }
+                }
+            }
+
+            return $"name={episode.SeriesName}|{episode.Series?.ProductionYear}";
         }
 
         private List<Movie> GetMoviesFromLibrary()

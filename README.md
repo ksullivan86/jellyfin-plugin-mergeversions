@@ -1,3 +1,8 @@
+> **ksullivan86 fork, `jellyfin-10.11` branch.** Built by `.github/workflows/build-10.11.yml`
+> and published as release `v<version>-sullynet`. Changes from upstream tag 10.11.0.1 are in
+> `build.yaml`'s changelog: the API is admin-only, merges run one at a time, and episodes match
+> by season and episode number, keyed by the show's provider id.
+
 <h1 align="center">Jellyfin Merge Versions Plugin</h1>
 <h3 align="center">Part of the <a href="https://jellyfin.org">Jellyfin Project</a></h3>
 
